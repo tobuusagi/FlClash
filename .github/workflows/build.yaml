@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
-  IS_STABLE: ${{ !contains(github.ref, '-') }}
+  # Fork build: no stable release tag is ever pushed here.
+  IS_STABLE: 'false'
   # See CI Caches in .agents/commands.md.
   BRANCH_CACHE: ${{ !startsWith(github.ref, 'refs/tags/') }}
   FLUTTER_VERSION: '3.50.1'
@@ -340,7 +341,7 @@ jobs:
   version:
     name: Version
     # Releases publish where the release links point: the public repository.
-    if: &release github.repository == 'chen08209/FlClash' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: &release github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -351,24 +352,20 @@ jobs:
           sparse-checkout: pubspec.yaml
           sparse-checkout-cone-mode: false
 
+      # Fork build: no release tag is pushed, so the version name comes
+      # from pubspec.yaml instead of a tag.
       # Android refuses a lower versionCode, so the clock-based build number never drops below pubspec's.
-      - name: Resolve the version from the tag
+      - name: Resolve the version from pubspec
         id: tag
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-pre\.[0-9]+(\+[0-9]+)?)?$ ]]; then
-            echo "::error::$TAG is neither vX.Y.Z nor vX.Y.Z-pre.N[+M]"
-            exit 1
-          fi
-          name="${BASH_REMATCH[1]}"
+          name="$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' pubspec.yaml)"
           committed="$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' pubspec.yaml)"
           build="$(date -u +%Y%m%d%H)"
           if ((build <= ${committed:-0})); then
             build=$((committed + 1))
           fi
           echo "version=$name+$build" >> "$GITHUB_OUTPUT"
-          echo "$TAG builds $name+$build"
+          echo "main builds $name+$build"
 
   build:
     if: *release
@@ -379,26 +376,6 @@ jobs:
         include:
           - platform: android
             os: ubuntu-latest
-          - platform: windows
-            os: Windows-2022
-            arch: amd64
-          - platform: linux
-            os: ubuntu-22.04
-            arch: amd64
-          - platform: macos
-            os: macos-15-intel
-            arch: amd64
-          - platform: macos
-            os: macos-latest
-            arch: arm64
-          - platform: windows
-            os: windows-11-arm
-            arch: arm64
-            flutter-channel: master
-          - platform: linux
-            os: ubuntu-24.04-arm
-            arch: arm64
-            flutter-channel: master
 
     steps:
       - name: Setup rust
@@ -576,6 +553,7 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v0.9.5-pre.1
           files: ./dist/*
           body_path: './release.md'
           prerelease: ${{ env.IS_STABLE != 'true' }}
@@ -651,3 +629,4 @@ jobs:
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s add > releases.json
           dart tool/publish.dart prune "$TAG" --releases releases.json
+
